@@ -2,9 +2,9 @@
 title: Video generation with /v1/videos and sd-server
 summary: Proxy the OpenAI style video API and the vid_gen API of stable-diffusion.cpp; a model is not swapped out while it has a video job, and async.wait leaves time to download the result.
 category: guides
-tags: [video, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
+tags: [video, audio, music, sound-effects, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
 config_keys: [models.*.async, models.*.async.wait, models.*.ttl, models.*.concurrencyLimit, models.*.capabilities]
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 # Video generation with /v1/videos and sd-server
@@ -37,6 +37,23 @@ tab, which creates a video, shows its progress and downloads it when done.
 
 Only the first request names a model. llama-swap remembers which model owns each
 job and routes the others by ID.
+
+## Music and sound effects
+
+Audio jobs of the same shape are followed in the same way:
+
+| request | does |
+| --- | --- |
+| `POST /v1/audio/music` | creates a job; `model` picks the model |
+| `GET /v1/audio/music/{id}` | status and progress |
+| `GET /v1/audio/music/{id}/content` | downloads the result |
+| `GET /v1/audio/music/{id}/score` | reads the score; not a download, the model stays held |
+| `DELETE /v1/audio/music/{id}` | cancels or deletes the job |
+
+`/v1/audio/sound-effects` has the same requests, without `score`. `async.wait`,
+`ttl` and the rest of this page apply to these jobs too. A job answers only on
+the route it was created on, so a music ID is a 404 under `/v1/videos`. Jobs
+created through `/upstream/<model>/...` are not followed.
 
 ## stable-diffusion.cpp
 
@@ -133,11 +150,12 @@ another model is waiting, the swap starts at once and the video may be lost.
   downloaded holds it, also past its `ttl`. Release it on the Activity page.
 - **429 when creating a job.** Too many unfinished or undownloaded jobs, see
   above. Raise `concurrencyLimit`, or set a shorter `async.wait`.
-- **`video ... not found` or `job ... not found`.** The model was stopped after the job was created, so
+- **`video ... not found`, `music ... not found` and the like.** The model was stopped after the job was created, so
   the job is lost. Unloading by hand, pausing the model and reloading the config
   do not wait for jobs. Asking about a lost job does not load the model again.
 - **A swap interrupts a job.** Only jobs created through `/v1/videos`,
-  `/sdcpp/v1/vid_gen` and `/sdcpp/v1/img_gen` are followed. Jobs created through `/upstream/<model>/...`
+  `/v1/audio/music`, `/v1/audio/sound-effects`, `/sdcpp/v1/vid_gen` and
+  `/sdcpp/v1/img_gen` are followed. Jobs created through `/upstream/<model>/...`
   are not.
 - **`does not support peer models`.** The model must run on this llama-swap.
 - **404 for `GET /v1/videos`.** Listing jobs is not supported. Tailcat clients

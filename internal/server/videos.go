@@ -20,16 +20,21 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// Video generation. The create request answers with a job right away and the
-// video is made in the background. Only that request names a model, so the job
-// is tracked both to keep the model from being swapped out and to route the
-// requests that follow by job ID.
+// Video, music and sound effect generation. The create request answers with a
+// job right away and the result is made in the background. Only that request
+// names a model, so the job is tracked both to keep the model from being
+// swapped out and to route the requests that follow by job ID.
 
-// videoAPI is what differs between the video APIs of model servers.
+// videoAPI is what differs between the job APIs of model servers.
 type videoAPI struct {
+	// kind names a job in error messages.
+	kind string
 	// createPath makes a job. jobsPath + "/" + ID reads its status.
 	createPath string
 	jobsPath   string
+	// extra are further suffixes of a job that can be read with GET. They do
+	// not count as the download.
+	extra []string
 	// cancelMethod and cancelSuffix cancel a job, the suffix being added to
 	// the path of its status.
 	cancelMethod string
@@ -49,14 +54,26 @@ type videoAPI struct {
 const videosPath = "/v1/videos"
 
 // openAIVideos is the OpenAI style API.
-var openAIVideos = &videoAPI{
-	createPath:   videosPath,
-	jobsPath:     videosPath,
-	cancelMethod: http.MethodDelete,
-	status:       videoStatus,
-}
+var openAIVideos = newOpenAIJobAPI("video", videosPath)
 
-var videoAPIs = []*videoAPI{openAIVideos, sdcppVideos}
+// The audio APIs make jobs of the same shape as openAIVideos.
+var (
+	musicJobs       = newOpenAIJobAPI("music", "/v1/audio/music", "/score")
+	soundEffectJobs = newOpenAIJobAPI("sound effect", "/v1/audio/sound-effects")
+)
+
+var videoAPIs = []*videoAPI{openAIVideos, sdcppVideos, musicJobs, soundEffectJobs}
+
+func newOpenAIJobAPI(kind, path string, extra ...string) *videoAPI {
+	return &videoAPI{
+		kind:         kind,
+		createPath:   path,
+		jobsPath:     path,
+		extra:        extra,
+		cancelMethod: http.MethodDelete,
+		status:       videoStatus,
+	}
+}
 
 func isVideoCreate(r *http.Request) bool {
 	return r.Method == http.MethodPost && (r.URL.Path == sdcppImagesPath || slices.ContainsFunc(videoAPIs, func(api *videoAPI) bool {
@@ -154,7 +171,7 @@ func videoStatus(body []byte) (async.Status, error) {
 	case "failed", "cancelled", "canceled", "expired":
 		status.State = async.Failed
 	default:
-		return status, fmt.Errorf("unknown video status %q", name)
+		return status, fmt.Errorf("unknown job status %q", name)
 	}
 	return status, nil
 }
@@ -322,7 +339,7 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 			}
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
 			s.tasks.Remove(id)
-		case isVideoDownload(r) && status.code == http.StatusOK:
+		case api.isDownload(r) && status.code == http.StatusOK:
 			s.tasks.Collected(id)
 		}
 	})
@@ -337,23 +354,22 @@ func (s *Server) lookupVideo(api *videoAPI, id string) (*videoJob, bool) {
 	return job, ok && job.api == api
 }
 
-// isVideoDownload reports whether r fetches the video itself. OpenAI serves
+// isDownload reports whether r fetches the result itself. OpenAI serves video
 // thumbnails and spritesheets from the same path, and a client may read those
 // before the video.
-func isVideoDownload(r *http.Request) bool {
-	if r.Method != http.MethodGet || r.Pattern != "GET "+videosPath+"/{id}/content" {
+func (api *videoAPI) isDownload(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.Pattern != "GET "+api.jobsPath+"/{id}/content" {
 		return false
+	}
+	if api != openAIVideos {
+		return true
 	}
 	variant := r.URL.Query().Get("variant")
 	return variant == "" || variant == "video"
 }
 
 func (api *videoAPI) sendNotFound(w http.ResponseWriter, r *http.Request, id string) {
-	kind := "video"
-	if api == sdcppVideos {
-		kind = "job"
-	}
-	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("%s %s not found", kind, id))
+	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("%s %s not found", api.kind, id))
 }
 
 // jobCapture holds back a successful JSON response so the job in it can be

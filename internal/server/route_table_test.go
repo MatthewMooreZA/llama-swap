@@ -36,6 +36,17 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /v1/videos/{id}/content": inference,
 		"DELETE /v1/videos/{id}":      inference,
 
+		"POST /v1/audio/music":             inference,
+		"GET /v1/audio/music/{id}":         inference,
+		"GET /v1/audio/music/{id}/content": inference,
+		"GET /v1/audio/music/{id}/score":   inference,
+		"DELETE /v1/audio/music/{id}":      inference,
+
+		"POST /v1/audio/sound-effects":             inference,
+		"GET /v1/audio/sound-effects/{id}":         inference,
+		"GET /v1/audio/sound-effects/{id}/content": inference,
+		"DELETE /v1/audio/sound-effects/{id}":      inference,
+
 		"POST /sdcpp/v1/img_gen":          inference,
 		"POST /sdcpp/v1/vid_gen":          inference,
 		"GET /sdcpp/v1/jobs/{id}":         inference,

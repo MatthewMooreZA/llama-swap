@@ -26,7 +26,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// videoUpstream answers /v1/videos with responses captured from a real server.
+// videoUpstream answers /v1/videos with responses captured from a real server,
+// and /v1/audio/music with jobs of the same shape.
 type videoUpstream struct {
 	*httptest.Server
 	status atomic.Pointer[string]
@@ -79,6 +80,27 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 		}
 		u.deletes.Add(1)
 		send(w, "deleted.json")
+	})
+	music := func(w http.ResponseWriter, code int, status string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		fmt.Fprintf(w, `{"id":"music_1","status":%q,"progress":0}`, status)
+	}
+	mux.HandleFunc("POST /v1/audio/music", func(w http.ResponseWriter, r *http.Request) {
+		music(w, http.StatusAccepted, "queued")
+	})
+	mux.HandleFunc("GET /v1/audio/music/{id}", func(w http.ResponseWriter, r *http.Request) {
+		music(w, http.StatusOK, *u.status.Load())
+	})
+	mux.HandleFunc("GET /v1/audio/music/{id}/content", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/wav")
+		io.WriteString(w, "music")
+	})
+	mux.HandleFunc("GET /v1/audio/music/{id}/score", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "score")
+	})
+	mux.HandleFunc("DELETE /v1/audio/music/{id}", func(w http.ResponseWriter, r *http.Request) {
+		music(w, http.StatusOK, "cancelled")
 	})
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if key := u.key.Load(); key != nil && r.URL.Path != "/health" && r.Header.Get("Authorization")+r.Header.Get("X-Api-Key") != *key {
@@ -159,6 +181,13 @@ func createVideo(t *testing.T, s *Server) (path string) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.JSONEq(t, string(videoFixture(t, "create.json")), w.Body.String())
 	return "/v1/videos/" + gjson.Get(w.Body.String(), "id").String()
+}
+
+func createMusic(t *testing.T, s *Server) (path string) {
+	t.Helper()
+	w := videoCall(s, "POST", "/v1/audio/music", `{"model":"video-alias","prompt":"a waltz"}`)
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	return "/v1/audio/music/" + gjson.Get(w.Body.String(), "id").String()
 }
 
 // requestOther asks for the other model and returns a channel that closes once
@@ -277,6 +306,61 @@ func TestServer_VideoUnknown(t *testing.T) {
 
 	w := videoCall(s, "POST", "/v1/videos", `{"model":"m","prompt":"p"}`)
 	assert.Equal(t, "ok", w.Body.String(), "a response that is not a job passes through")
+}
+
+func TestServer_MusicBlocksSwapUntilDownloaded(t *testing.T) {
+	s, upstream := newVideoServer(t, 60)
+	path := createMusic(t, s)
+	other := requestOther(t, s)
+	assertBlocked(t, s, other)
+
+	upstream.set("completed")
+	require.Eventually(t, func() bool { return inflightVideo(s).Job.State == "completed" }, 5*time.Second, 50*time.Millisecond)
+	w := videoCall(s, "GET", path+"/score", "")
+	assert.Equal(t, "score", w.Body.String())
+	assertBlocked(t, s, other)
+
+	w = videoCall(s, "GET", path+"/content", "")
+	assert.Equal(t, "music", w.Body.String())
+	assertSwapped(t, s, other)
+}
+
+func TestServer_MusicDeleteUnblocksSwap(t *testing.T) {
+	s, _ := newVideoServer(t, 60)
+	path := createMusic(t, s)
+	other := requestOther(t, s)
+	assertBlocked(t, s, other)
+
+	assert.Equal(t, http.StatusOK, videoCall(s, "DELETE", path, "").Code)
+	assertSwapped(t, s, other)
+}
+
+func TestServer_VideoJobNotOnAudioRoutes(t *testing.T) {
+	s, upstream := newVideoServer(t, 60)
+	path := createVideo(t, s)
+	id := strings.TrimPrefix(path, "/v1/videos/")
+	other := requestOther(t, s)
+	assertBlocked(t, s, other)
+
+	for _, req := range []struct{ method, path, kind string }{
+		{"GET", "/v1/audio/music/" + id, "music"},
+		{"GET", "/v1/audio/music/" + id + "/content", "music"},
+		{"GET", "/v1/audio/music/" + id + "/score", "music"},
+		{"DELETE", "/v1/audio/music/" + id, "music"},
+		{"GET", "/v1/audio/sound-effects/" + id, "sound effect"},
+		{"GET", "/v1/audio/sound-effects/" + id + "/content", "sound effect"},
+		{"DELETE", "/v1/audio/sound-effects/" + id, "sound effect"},
+	} {
+		w := videoCall(s, req.method, req.path, "")
+		assert.Equal(t, http.StatusNotFound, w.Code, "%s %s", req.method, req.path)
+		assert.Contains(t, w.Body.String(), req.kind+" "+id+" not found")
+	}
+
+	assertBlocked(t, s, other)
+	assert.Zero(t, upstream.deletes.Load())
+	assert.Equal(t, http.StatusOK, videoCall(s, "GET", path, "").Code)
+	assert.Equal(t, http.StatusOK, videoCall(s, "DELETE", path, "").Code)
+	assertSwapped(t, s, other)
 }
 
 // inflightVideo returns the job's row in the in-flight list.

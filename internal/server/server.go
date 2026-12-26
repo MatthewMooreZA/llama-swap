@@ -548,6 +548,9 @@ func (s *Server) routes() {
 		if !api.inlineResult {
 			rt.handleFunc("GET "+api.jobsPath+"/{id}/content", grant.Inference, job)
 		}
+		for _, suffix := range api.extra {
+			rt.handleFunc("GET "+api.jobsPath+"/{id}"+suffix, grant.Inference, job)
+		}
 	}
 
 	rt.handleFunc("GET /v1/models", grant.Inference, s.handleListModels)
@@ -669,7 +672,7 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Requests about a video job do not name a model; see handleVideoJob.
+	// Requests about a job do not name a model; see handleVideoJob.
 	if (inference || isVideoCreate(r)) && r.Method != http.MethodOptions {
 		// Normalize first so the model lookup sees the same body format the
 		// model chain will. A body over the size cap gets a 413 so the client

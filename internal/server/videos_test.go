@@ -482,7 +482,7 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 		go func() {
 			for {
 				if row := inflightVideo(s); row != nil && row.Job.ID == id {
-					_, ok := s.tasks.Lookup(id)
+					_, ok := s.lookupVideo(openAIVideos, id)
 					tracked <- ok
 					return
 				}
@@ -491,7 +491,28 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
 		s.trackTask(r, &videoJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
 		require.True(t, <-tracked, "listed before it was tracked")
-		s.tasks.Remove(id)
+		s.tasks.Remove(openAIVideos.jobKey(id))
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
+	}
+}
+
+func TestServer_VideoSameJobIDOnDifferentRoutes(t *testing.T) {
+	s := newTestServer(newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
+	t.Cleanup(func() { s.tasks.Close(); s.store.Close() })
+	apis := []*videoAPI{openAIVideos, musicJobs, soundEffectJobs}
+	for _, api := range apis {
+		r, lease := router.WithLease(httptest.NewRequest("POST", api.createPath, nil))
+		s.trackTask(r, &videoJob{api: api, id: "job_1", model: "m", lease: lease}, async.Status{}, lease)
+	}
+
+	for _, api := range apis {
+		job, ok := s.lookupVideo(api, "job_1")
+		require.True(t, ok, api.kind)
+		assert.Same(t, api, job.api)
+	}
+	rows := s.inflight.Current().Requests
+	require.Len(t, rows, len(apis))
+	for _, row := range rows {
+		assert.Equal(t, "job_1", row.Job.ID, "clients see the server's ID")
 	}
 }

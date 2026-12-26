@@ -241,10 +241,10 @@ func TestServer_TailcatVideosFollowModelAllowlist(t *testing.T) {
 				tt.job.api, tt.job.id, tt.job.lease = api, "job", lease
 				s.tasks.Track(tt.job, async.Status{}, nil)
 				call("GET", api.jobsPath+"/job", "")
-				if _, tracked := s.tasks.Lookup("job"); tracked == tt.reached {
+				if _, tracked := s.tasks.Lookup(api.jobKey("job")); tracked == tt.reached {
 					t.Errorf("%s: reached = %v, want %v", tt.name, !tracked, tt.reached)
 				}
-				s.tasks.Remove("job")
+				s.tasks.Remove(api.jobKey("job"))
 			}
 		})
 	}

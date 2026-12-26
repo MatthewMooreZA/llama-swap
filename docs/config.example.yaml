@@ -917,8 +917,8 @@ routing:
       # - lets you keep some models loaded while others swap out
       # - every member must be a model ID defined in the models section
       # - a model can belong to only one group
-      # - behaviour is set per group with the `swap`, `exclusive` and
-      #   `persistent` fields
+      # - behaviour is set per group with the `swap`, `exclusive`,
+      #   `persistent` and `compatible` fields
       # - see issue #109 for details
       #
       # NOTE: the model names below are illustrative and are not defined above.
@@ -957,6 +957,27 @@ routing:
             - "docker-llama"
             - "modelA"
             - "modelB"
+
+        # chat and capabilities: both exclusive, but loaded side by side.
+        # Any model outside the two evicts both of them.
+        "chat":
+          swap: false
+          exclusive: true
+          # compatible: other groups that may stay loaded with this one
+          # - optional, default: empty list
+          # - values are group IDs, not model IDs
+          # - one side naming the other is enough
+          compatible: ["capabilities"]
+          members:
+            - "gemma"
+        "capabilities":
+          swap: true
+          exclusive: true
+          compatible: ["chat"]
+          members:
+            - "video"
+            - "image"
+            - "music"
 
         # forever: a persistent group that other groups can never unload.
         "forever":

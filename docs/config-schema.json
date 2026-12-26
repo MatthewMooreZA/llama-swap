@@ -133,10 +133,19 @@
                             "type": "string"
                         },
                         "description": "Array of model IDs that are members of this group. Model IDs must be defined in models."
+                    },
+                    "compatible": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "uniqueItems": true,
+                        "default": [],
+                        "description": "IDs of other groups that may stay loaded together with this group, even when either is exclusive. One side naming the other is enough."
                     }
                 }
             },
-            "description": "A dictionary of group settings. Provides advanced controls over model swapping behaviour. Model IDs must be defined in models. A model can only be a member of one group. Behaviour controlled via swap, exclusive, persistent."
+            "description": "A dictionary of group settings. Provides advanced controls over model swapping behaviour. Model IDs must be defined in models. A model can only be a member of one group. Behaviour controlled via swap, exclusive, persistent, compatible."
         },
         "matrixConfig": {
             "type": "object",

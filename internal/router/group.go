@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -59,9 +60,10 @@ func NewGroup(conf config.Config, logs *logmon.Group) (*Group, error) {
 // groupSwapper decides evictions from static group configuration.
 //
 // Same-group siblings are stopped when the group has swap=true. Cross-group
-// members are stopped only when the target's group is exclusive; loading a
-// model from a non-exclusive group leaves running exclusive groups alone,
-// matching the gotcha in the original ProcessGroup behaviour.
+// members are stopped only when the target's group is exclusive, and the two
+// groups are not compatible; loading a model from a non-exclusive group leaves
+// running exclusive groups alone, matching the gotcha in the original
+// ProcessGroup behaviour.
 type groupSwapper struct {
 	config       config.Config
 	modelToGroup map[string]string
@@ -90,7 +92,9 @@ func (p *groupSwapper) EvictionFor(target string, running []string, _ map[string
 		// for backwards compatibility. The newer swap matrix approach does not
 		// have this issue.
 		case og != tg && tgCfg.Exclusive:
-			if ogCfg := p.config.Routing.Router.Settings.Groups[og]; !ogCfg.Persistent {
+			ogCfg := p.config.Routing.Router.Settings.Groups[og]
+			compatible := slices.Contains(tgCfg.Compatible, og) || slices.Contains(ogCfg.Compatible, tg)
+			if !ogCfg.Persistent && !compatible {
 				seen[mID] = struct{}{}
 				result = append(result, mID)
 			}

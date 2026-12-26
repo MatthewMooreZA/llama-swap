@@ -116,6 +116,9 @@ type GroupConfig struct {
 	Exclusive  bool     `yaml:"exclusive"`
 	Persistent bool     `yaml:"persistent"`
 	Members    []string `yaml:"members"`
+	// Compatible names groups that may stay loaded together with this one. One
+	// side naming the other is enough.
+	Compatible []string `yaml:"compatible"`
 }
 
 // set default values for GroupConfig

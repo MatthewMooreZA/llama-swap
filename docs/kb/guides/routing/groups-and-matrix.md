@@ -1,10 +1,10 @@
 ---
 title: Running several models at once with groups, matrix and capacity
-summary: Choosing between group, matrix and capacity routers, and how each decides what gets unloaded.
+summary: Choosing between group, matrix and capacity routers, what each unloads, and keeping exclusive groups loaded together with compatible.
 category: guides
-tags: [routing, groups, matrix, capacity, concurrency, swap, vram, memory]
+tags: [compatible, exclusive, chat, video, image, music, routing, groups, matrix, capacity, concurrency, swap, vram, memory]
 config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost, routing.scheduler.settings.fifo.priority]
-updated: 2026-12-07
+updated: 2026-12-26
 ---
 
 # Running several models at once: groups, matrix and capacity
@@ -20,7 +20,7 @@ routing:
 
 ## `group` — the default, simpler
 
-You define named groups of models and set two flags per group.
+You define named groups of models and set flags on each group.
 
 ```yaml
 routing:
@@ -58,6 +58,65 @@ The three flags:
 
 **A model can belong to only one group**, and every member must be a real model
 ID.
+
+### `compatible`: exclusive groups that stay loaded together
+
+`compatible` lists other group IDs that may stay loaded with this group. Use it
+when some groups should run side by side, but every other model should still get
+the machine to itself. It applies to the `group` router only.
+
+To set it up:
+
+1. Put each model that shares memory with others in a group. A model can be in
+   only one.
+2. Set `swap: true` where only one member fits at a time, `false` where all fit.
+3. Keep `exclusive: true`, and list the other group's ID in `compatible`.
+4. Leave heavy models that must run alone out of every group.
+
+Here a chat model stays up while one of video, image or music is loaded beside
+it:
+
+```yaml
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        chat:
+          swap: false
+          exclusive: true
+          compatible: [capabilities]
+          members: [gemma]
+        capabilities:
+          swap: true          # one of these at a time
+          exclusive: true
+          compatible: [chat]
+          members: [video, image, music]
+```
+
+Any other model, including one in no group, unloads both groups, and loading a
+member of either group unloads that model.
+
+- One side naming the other is enough; listing both just reads better.
+- It is not transitive: `a` with `b` and `b` with `c` does not keep `a` and `c`
+  together.
+- Unlike `exclusive: false`, the group still unloads everything it is not
+  compatible with. Two non-exclusive groups would coexist too, but loading
+  their members would leave a large ungrouped model in memory.
+- Unlike `persistent: true`, which protects a group from every other group,
+  `compatible` protects it only from the groups named.
+- An unknown group ID, the group's own ID, `(default)` or a repeated entry stops
+  the config from loading.
+
+| running | request for | unloaded |
+| --- | --- | --- |
+| `gemma` | `video` | nothing |
+| `gemma`, `video` | `image` | `video` |
+| `gemma`, `video` | a model in no group | both |
+| a model in no group | `gemma` | that model |
+
+llama-swap does not measure memory, so make sure the compatible models fit
+together.
 
 The classic setup is one exclusive group for the big LLMs and one non-exclusive
 group for small always-useful models like embeddings and rerankers.

@@ -13,6 +13,11 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
 > Got questions about configuring llama-swap? Try out the [Chat agent on llama-swap.ai](https://llama-swap.ai/docs/chat).
 > It runs entirely in your browser and is powered by [LFM3-1.7B fine tuned](https://huggingface.co/llama-swap/LFM3-1.7B-HelpAgent) on the docs.
 
+## Added in this fork
+
+- [`compatible` groups](docs/kb/guides/routing/groups-and-matrix.md) - exclusive groups that stay loaded together
+- [Music and sound effect jobs](docs/kb/guides/api-integration/v1-videos.md) - a model is not swapped out while it has one
+
 ## Features:
 
 - ✅ Easy to deploy and configure: one binary, one configuration file. no external dependencies

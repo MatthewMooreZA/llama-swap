@@ -1,3 +1,17 @@
+## This fork
+
+This is a fork of `mostlygeek/llama-swap`. Push to the fork only; do not open
+pull requests or issues upstream unless asked.
+
+It adds the following to upstream:
+
+- `compatible` on groups (`routing.router.settings.groups.<id>.compatible`):
+  exclusive groups that stay loaded together. To write or change a config that
+  uses it, follow `docs/kb/guides/routing/groups-and-matrix.md`.
+- Job tracking for `/v1/audio/music` and `/v1/audio/sound-effects`, so a model
+  is not swapped out while it has a job. See
+  `docs/kb/guides/api-integration/v1-videos.md`.
+
 ## Architecture
 
 - Use the existing technology choices: Go, TypeScript, Svelte, etc.

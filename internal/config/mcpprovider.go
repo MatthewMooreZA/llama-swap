@@ -540,6 +540,7 @@ func pruneConfigDefaults(value, defaults any, path string) (any, bool) {
 					"exclusive":  true,
 					"persistent": false,
 					"members":    []any{},
+					"compatible": []any{},
 				}
 			}
 			entries, ok := current.(map[string]any)

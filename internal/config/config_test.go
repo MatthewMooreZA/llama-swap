@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2271,4 +2272,42 @@ routing:
 	_, err := LoadConfigFromReader(strings.NewReader(yaml))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "more than once")
+}
+
+func TestConfig_GroupCompatible(t *testing.T) {
+	const models = `
+models:
+  a:
+    cmd: echo ${PORT}
+  b:
+    cmd: echo ${PORT}
+groups:
+  g1:
+    members: [a]
+    compatible: [%s]
+  g2:
+    members: [b]
+`
+	tests := []struct {
+		name       string
+		compatible string
+		wantErr    string
+	}{
+		{"valid", "g2", ""},
+		{"empty", "", ""},
+		{"unknown group", "nope", "compatible group nope in group g1 is not a defined group"},
+		{"self reference", "g1", "group g1 lists itself in compatible"},
+		{"default group", "'(default)'", "group g1 cannot list the default group (default) in compatible"},
+		{"duplicate", "g2, g2", "duplicate compatible group g2 found in group: g1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(fmt.Sprintf(models, tt.compatible)))
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tt.wantErr)
+			}
+		})
+	}
 }

@@ -292,6 +292,25 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 				}
 				memberUsage[member] = groupID
 			}
+
+			seenCompatible := make(map[string]bool)
+			for _, other := range groupConfig.Compatible {
+				if other == groupID {
+					return Config{}, fmt.Errorf("group %s lists itself in compatible", groupID)
+				}
+				// naming the default group would change how ungrouped models
+				// are evicted
+				if other == DEFAULT_GROUP_ID {
+					return Config{}, fmt.Errorf("group %s cannot list the default group %s in compatible", groupID, DEFAULT_GROUP_ID)
+				}
+				if _, found := config.Groups[other]; !found {
+					return Config{}, fmt.Errorf("compatible group %s in group %s is not a defined group", other, groupID)
+				}
+				if seenCompatible[other] {
+					return Config{}, fmt.Errorf("duplicate compatible group %s found in group: %s", other, groupID)
+				}
+				seenCompatible[other] = true
+			}
 		}
 	}
 

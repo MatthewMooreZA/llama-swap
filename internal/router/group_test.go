@@ -1,9 +1,12 @@
 package router
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,5 +333,144 @@ func TestGroup_NonExclusiveDoesNotUnloadExclusive(t *testing.T) {
 	}
 	if got := b.runCalls.Load(); got != 1 {
 		t.Errorf("b.runCalls=%d want 1", got)
+	}
+}
+
+// compatibleConfig is chat beside capabilities, plus a third exclusive group and
+// an ungrouped model. The compatible lists of chat and capabilities are given.
+func compatibleConfig(t *testing.T, chat, capabilities string) config.Config {
+	t.Helper()
+	conf, err := config.LoadConfigFromReader(strings.NewReader(fmt.Sprintf(`
+models:
+  gemma: {cmd: "x ${PORT}"}
+  video: {cmd: "x ${PORT}"}
+  image: {cmd: "x ${PORT}"}
+  music: {cmd: "x ${PORT}"}
+  third: {cmd: "x ${PORT}"}
+  big: {cmd: "x ${PORT}"}
+  always: {cmd: "x ${PORT}"}
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        chat: {swap: false, exclusive: true, compatible: [%s], members: [gemma]}
+        capabilities: {swap: true, exclusive: true, compatible: [%s], members: [video, image, music]}
+        third: {members: [third]}
+        forever: {persistent: true, exclusive: false, members: [always]}
+`, chat, capabilities)))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	return conf
+}
+
+func TestGroup_EvictionForCompatible(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  string
+		running []string
+		want    []string
+	}{
+		{"chat stays for video", "video", []string{"gemma"}, nil},
+		{"capabilities stay for chat", "gemma", []string{"video"}, nil},
+		{"only the sibling is evicted", "image", []string{"gemma", "video"}, []string{"video"}},
+		{"ungrouped evicts both", "big", []string{"gemma", "video"}, []string{"gemma", "video"}},
+		{"chat evicts ungrouped", "gemma", []string{"big", "video"}, []string{"big"}},
+		{"capability evicts ungrouped", "music", []string{"big", "gemma"}, []string{"big"}},
+		{"chat evicts third group", "gemma", []string{"third"}, []string{"third"}},
+		{"capability evicts third group", "video", []string{"gemma", "third"}, []string{"third"}},
+		{"third group evicts both", "third", []string{"gemma", "video"}, []string{"gemma", "video"}},
+		{"persistent stays", "video", []string{"always", "gemma"}, nil},
+		{"persistent stays for ungrouped", "big", []string{"always", "gemma"}, []string{"gemma"}},
+	}
+	for lists, conf := range map[string]config.Config{
+		"both list":              compatibleConfig(t, "capabilities", "chat"),
+		"only chat lists":        compatibleConfig(t, "capabilities", ""),
+		"only capabilities list": compatibleConfig(t, "", "chat"),
+	} {
+		modelToGroup := make(map[string]string)
+		for gid, gcfg := range conf.Routing.Router.Settings.Groups {
+			for _, mid := range gcfg.Members {
+				modelToGroup[mid] = gid
+			}
+		}
+		swapper := &groupSwapper{config: conf, modelToGroup: modelToGroup}
+		for _, tt := range tests {
+			t.Run(lists+"/"+tt.name, func(t *testing.T) {
+				got := swapper.EvictionFor(tt.target, tt.running, nil)
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("EvictionFor(%s, %v) = %v, want %v", tt.target, tt.running, got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// A compatible model is left out of the eviction list, so its requests do not
+// delay a swap. A busy model that is in the list still does.
+func TestGroup_CompatibleInFlight(t *testing.T) {
+	tests := []struct {
+		name     string
+		busy     string
+		target   string
+		deferred bool
+	}{
+		{"busy compatible model", "gemma", "image", false},
+		{"busy sibling", "video", "image", true},
+		{"busy compatible model and ungrouped target", "gemma", "big", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakes := map[string]*fakeProcess{}
+			processes := map[string]process.Process{}
+			for _, id := range []string{"gemma", "video", "image", "big"} {
+				fakes[id] = newFakeProcess(id)
+				fakes[id].autoReady = true
+				processes[id] = fakes[id]
+			}
+			g := newTestGroup(t, compatibleConfig(t, "capabilities", "chat"), processes)
+			serve := func(model string) <-chan struct{} {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					w := httptest.NewRecorder()
+					g.ServeHTTP(w, newRequest(model))
+					if w.Code != http.StatusOK {
+						t.Errorf("%s: status=%d body=%q", model, w.Code, w.Body.String())
+					}
+				}()
+				return done
+			}
+			for _, id := range []string{"gemma", "video"} {
+				if id != tt.busy {
+					waitSignal(t, serve(id), id)
+				}
+			}
+			busy := fakes[tt.busy]
+			busy.serveBlock = make(chan struct{})
+			held := serve(tt.busy)
+			waitSignal(t, busy.serveStarted, "busy request")
+			for len(g.testProcessed) > 0 {
+				<-g.testProcessed
+			}
+
+			target := serve(tt.target)
+			if tt.deferred {
+				waitProcessed(t, g.testProcessed, 1)
+				if got := fakes[tt.target].runCalls.Load(); got != 0 {
+					t.Errorf("%s started while %s was busy", tt.target, tt.busy)
+				}
+				close(busy.serveBlock)
+				waitSignal(t, target, tt.target)
+			} else {
+				waitSignal(t, target, tt.target)
+				close(busy.serveBlock)
+			}
+			waitSignal(t, held, "held request")
+			if busy.stoppedWhileServing.Load() {
+				t.Errorf("%s was stopped while serving", tt.busy)
+			}
+		})
 	}
 }

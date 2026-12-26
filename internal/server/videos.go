@@ -105,9 +105,13 @@ type videoJob struct {
 	completed bool
 }
 
-func (j *videoJob) ID() string          { return j.id }
+// ID is the key the job is tracked by. Its path keeps jobs of different APIs
+// apart when their servers hand out the same ID.
+func (j *videoJob) ID() string          { return j.api.jobKey(j.id) }
 func (j *videoJob) Model() string       { return j.model }
 func (j *videoJob) Wait() time.Duration { return j.wait }
+
+func (api *videoAPI) jobKey(id string) string { return api.jobsPath + "/" + id }
 
 // send makes a request about the job. gone means there is no job to ask about.
 func (j *videoJob) send(ctx context.Context, method, suffix string) (body []byte, gone bool, err error) {
@@ -270,15 +274,15 @@ func authHeaders(h http.Header) http.Header {
 
 // trackTask follows a job created by r. Until it is done it keeps the lease
 // and is listed with the in-flight requests.
-func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease) {
+func (s *Server) trackTask(r *http.Request, backend *videoJob, status async.Status, lease *router.Lease) {
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
 	task := s.tasks.Track(backend, status, func(status async.Status) {
 		<-listed
-		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
+		s.inflight.SetJob(row, inflightJob(backend, status))
 	})
-	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	row = s.inflight.AddJob(r, inflightJob(backend, status))
 	close(listed)
 	go func() {
 		<-task.Done()
@@ -287,8 +291,8 @@ func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.
 	}()
 }
 
-func inflightJob(id string, status async.Status) swaputil.InflightJob {
-	job := swaputil.InflightJob{ID: id, State: status.State.String()}
+func inflightJob(backend *videoJob, status async.Status) swaputil.InflightJob {
+	job := swaputil.InflightJob{ID: backend.id, Key: backend.ID(), State: status.State.String()}
 	if status.Progress >= 0 {
 		job.Progress = &status.Progress
 	}
@@ -299,6 +303,7 @@ func inflightJob(id string, status async.Status) swaputil.InflightJob {
 // never starts a model: the job was lost when its model stopped.
 func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	key := api.jobKey(id)
 	job, ok := s.lookupVideo(api, id)
 	if ok && isTailcatRequest(r.Context()) && !job.tailcat && !tailcatModelAllowed(s.cfg.Tailcat.Models, job.model) {
 		ok = false
@@ -316,14 +321,14 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 		}
 		if !job.lease.Serve(status, r) {
 			if !job.lease.Active() {
-				s.tasks.Remove(id)
+				s.tasks.Remove(key)
 			}
 			api.sendNotFound(w, r, id)
 			return
 		}
 		if api.slowCancel && r.Method == api.cancelMethod && status.code == http.StatusOK {
 			// Even if the client did not stay for the answer.
-			s.tasks.Cancelled(id)
+			s.tasks.Cancelled(key)
 			return
 		}
 		if status.err != nil || r.Context().Err() != nil {
@@ -335,23 +340,23 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 				return
 			}
 			if st, err := api.status(status.outline.buf.Bytes()); err == nil && st.State == async.Completed {
-				s.tasks.Collected(id)
+				s.tasks.Collected(key)
 			}
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
-			s.tasks.Remove(id)
+			s.tasks.Remove(key)
 		case api.isDownload(r) && status.code == http.StatusOK:
-			s.tasks.Collected(id)
+			s.tasks.Collected(key)
 		}
 	})
 }
 
 func (s *Server) lookupVideo(api *videoAPI, id string) (*videoJob, bool) {
-	task, ok := s.tasks.Lookup(id)
+	task, ok := s.tasks.Lookup(api.jobKey(id))
 	if !ok {
 		return nil, false
 	}
 	job, ok := task.Backend().(*videoJob)
-	return job, ok && job.api == api
+	return job, ok
 }
 
 // isDownload reports whether r fetches the result itself. OpenAI serves video

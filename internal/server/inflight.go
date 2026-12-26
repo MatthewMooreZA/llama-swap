@@ -111,7 +111,7 @@ func (t *inflightTracker) JobID(id string) (string, bool) {
 	if !ok || req.entry.Job == nil {
 		return "", false
 	}
-	return req.entry.Job.ID, true
+	return req.entry.Job.Key, true
 }
 
 func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *swaputil.InflightJob) string {

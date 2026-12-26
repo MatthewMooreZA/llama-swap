@@ -95,6 +95,8 @@ type InflightRequestEntry struct {
 // InflightJob describes work that continues after its request was answered.
 type InflightJob struct {
 	ID string `json:"id"`
+	// Key is what the job is tracked by, which clients do not see.
+	Key string `json:"-"`
 	// State is "queued", "running", or "completed" while the job's result
 	// waits to be downloaded.
 	State string `json:"state"`

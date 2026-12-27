@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/server/async"
+	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
@@ -515,4 +517,65 @@ func TestServer_VideoSameJobIDOnDifferentRoutes(t *testing.T) {
 	for _, row := range rows {
 		assert.Equal(t, "job_1", row.Job.ID, "clients see the server's ID")
 	}
+}
+
+func activityRows(t *testing.T, s *Server) []store.ActivityLogEntry {
+	t.Helper()
+	page, err := s.store.Activity().List(context.Background(), store.ActivityQuery{Limit: 100, Page: 1})
+	require.NoError(t, err)
+	return page.Data
+}
+
+func TestServer_JobRecordedInActivity(t *testing.T) {
+	tests := []struct {
+		name   string
+		end    func(s *Server, u *videoUpstream, path string)
+		status int
+		errMsg string
+	}{
+		{"completed", func(_ *Server, u *videoUpstream, _ string) { u.set("completed") }, http.StatusOK, ""},
+		{"downloaded before a poll", func(s *Server, _ *videoUpstream, path string) {
+			videoCall(s, "GET", path+"/content", "")
+		}, http.StatusOK, ""},
+		{"failed", func(_ *Server, u *videoUpstream, _ string) { u.set("failed") }, http.StatusInternalServerError, "job failed"},
+		{"deleted", func(s *Server, _ *videoUpstream, path string) {
+			videoCall(s, "DELETE", path, "")
+		}, swaputil.StatusClientClosedRequest, "job cancelled"},
+		{"model unloaded", func(s *Server, _ *videoUpstream, _ string) {
+			s.local.Unload(time.Second, "video")
+		}, http.StatusGone, "job lost before it finished"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, upstream := newVideoServer(t, 60)
+			path := createMusic(t, s)
+			assert.Empty(t, activityRows(t, s), "nothing is recorded while the job runs")
+
+			time.Sleep(100 * time.Millisecond)
+			tt.end(s, upstream, path)
+			require.Eventually(t, func() bool { return len(activityRows(t, s)) == 1 }, 5*time.Second, 20*time.Millisecond)
+
+			row := activityRows(t, s)[0]
+			assert.Equal(t, "video", row.Model)
+			assert.Equal(t, "audio", row.Task)
+			assert.Equal(t, "/v1/audio/music", row.ReqPath)
+			assert.Equal(t, "music_1", row.Metadata["job"])
+			assert.Equal(t, tt.status, row.RespStatusCode)
+			assert.Equal(t, tt.errMsg, row.ErrorMsg)
+			assert.GreaterOrEqual(t, row.DurationMs, 100)
+		})
+	}
+}
+
+func TestServer_JobRecordedOnce(t *testing.T) {
+	s, upstream := newVideoServer(t, 60)
+	path := createVideo(t, s)
+	upstream.set("completed")
+	require.Eventually(t, func() bool { return len(activityRows(t, s)) == 1 }, 5*time.Second, 20*time.Millisecond)
+	assert.Equal(t, "video_generation", activityRows(t, s)[0].Task)
+
+	videoCall(s, "GET", path+"/content", "")
+	videoCall(s, "DELETE", path, "")
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 20*time.Millisecond)
+	assert.Len(t, activityRows(t, s), 1)
 }

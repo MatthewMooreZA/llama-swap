@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/server/usage"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -277,6 +279,55 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		tm.Metadata["selector"] = selectorID
 	}
 	return tm, upstream
+}
+
+// jobRecorder returns a function that files the row for the background job
+// that r created, once the job ends. The create request is not recorded by the
+// metrics middleware, so this is the job's only row.
+func (s *Server) jobRecorder(r *http.Request, job *videoJob) func(async.Outcome) {
+	if s.metrics == nil {
+		return nil
+	}
+	started := inflightStart(r)
+	entry := ActivityLogEntry{
+		Model:    job.model,
+		Task:     string(job.api.task),
+		ReqPath:  r.URL.Path,
+		Src:      activitySource(r),
+		Route:    string(hint.RouteLocal),
+		Tokens:   TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
+		Metadata: map[string]string{"job": job.id},
+	}
+	if r.URL.Path == sdcppImagesPath {
+		entry.Task = string(hint.TaskImageGeneration)
+	}
+	if data, ok := swaputil.ReadContext(r.Context()); ok {
+		maps.Copy(entry.Metadata, data.Metadata)
+	}
+	if selectorID := selectorFromContext(r.Context()); selectorID != "" {
+		entry.Metadata["selector"] = selectorID
+	}
+	return func(outcome async.Outcome) {
+		entry.Timestamp = time.Now()
+		entry.DurationMs = int(time.Since(started).Milliseconds())
+		entry.RespStatusCode, entry.ErrorMsg = jobResult(outcome)
+		if stored, ok := s.metrics.queueMetrics(entry); ok {
+			s.metrics.emitMetric(stored)
+		}
+	}
+}
+
+// jobResult gives a job's outcome the status and message of a request.
+func jobResult(outcome async.Outcome) (int, string) {
+	switch outcome {
+	case async.Errored:
+		return http.StatusInternalServerError, "job failed"
+	case async.Cancelled:
+		return swaputil.StatusClientClosedRequest, "job cancelled"
+	case async.Lost:
+		return http.StatusGone, "job lost before it finished"
+	}
+	return http.StatusOK, ""
 }
 
 // recordRealtime files one row for a finished /v1/realtime websocket. Its

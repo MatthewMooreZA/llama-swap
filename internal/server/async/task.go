@@ -94,6 +94,23 @@ type Backend interface {
 	Cancel(ctx context.Context) (stopped bool, err error)
 }
 
+// Outcome is how the work of a task ended.
+type Outcome int
+
+const (
+	Succeeded Outcome = iota
+	Errored
+	Cancelled
+	// Lost tasks disappeared with their server.
+	Lost
+)
+
+// Finisher is a Backend that is told how the work ended. Finished is called
+// once, as soon as that is known, which can be well before Task.Done closes.
+type Finisher interface {
+	Finished(Outcome)
+}
+
 // Logger is the part of a logger the Tracker writes to.
 type Logger interface {
 	Debugf(format string, args ...any)
@@ -130,6 +147,8 @@ type task struct {
 
 	// cancelled is set when the work was asked to stop but goes on for a while.
 	cancelled atomic.Bool
+	// lost is set when the task is forgotten because its server lost it.
+	lost atomic.Bool
 
 	mu     sync.Mutex
 	status Status
@@ -265,6 +284,17 @@ func (t *Tracker) Cancelled(id string) {
 	}
 }
 
+// Lost forgets a task that its server no longer has.
+func (t *Tracker) Lost(id string) {
+	t.mu.Lock()
+	tk, ok := t.tasks[id]
+	t.mu.Unlock()
+	if ok {
+		tk.lost.Store(true)
+		t.forget(tk)
+	}
+}
+
 // Remove forgets a task, for example because it was deleted.
 func (t *Tracker) Remove(id string) {
 	t.mu.Lock()
@@ -289,6 +319,9 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 	defer tk.closeDone()
 
 	state := t.pollUntilEnded(ctx, tk)
+	if f, ok := tk.backend.(Finisher); ok {
+		f.Finished(t.outcome(ctx, tk, state))
+	}
 	if state == Completed && !tk.cancelled.Load() {
 		state = t.waitForCollection(tk)
 	}
@@ -303,6 +336,27 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 	case <-time.After(retention):
 	case <-ctx.Done():
 	}
+}
+
+// outcome is how the work of tk ended, given what pollUntilEnded returned.
+func (t *Tracker) outcome(ctx context.Context, tk *task, state State) Outcome {
+	// A forgotten task was not necessarily seen to end.
+	if ctx.Err() != nil {
+		state = tk.Status().State
+	}
+	switch {
+	case t.ctx.Err() != nil || tk.lost.Load():
+		return Lost
+	case tk.cancelled.Load():
+		return Cancelled
+	case state == Completed:
+		return Succeeded
+	case state == Failed:
+		return Errored
+	case state == Gone:
+		return Lost
+	}
+	return Cancelled
 }
 
 // waitForCollection returns Completed once the result was collected or its time

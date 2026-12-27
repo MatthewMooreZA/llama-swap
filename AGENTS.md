@@ -9,7 +9,8 @@ It adds the following to upstream:
   exclusive groups that stay loaded together. To write or change a config that
   uses it, follow `docs/kb/guides/routing/groups-and-matrix.md`.
 - Job tracking for `/v1/audio/music` and `/v1/audio/sound-effects`, so a model
-  is not swapped out while it has a job. See
+  is not swapped out while it has a job. These jobs and video jobs also get a
+  history row with their real duration. See
   `docs/kb/guides/api-integration/v1-videos.md`.
 
 ## Architecture

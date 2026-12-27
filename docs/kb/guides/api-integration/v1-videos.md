@@ -2,9 +2,9 @@
 title: Video generation with /v1/videos and sd-server
 summary: Proxy the OpenAI style video API and the vid_gen API of stable-diffusion.cpp; a model is not swapped out while it has a video job, and async.wait leaves time to download the result.
 category: guides
-tags: [video, audio, music, sound-effects, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
+tags: [activity, history, duration, video, audio, music, sound-effects, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
 config_keys: [models.*.async, models.*.async.wait, models.*.ttl, models.*.concurrencyLimit, models.*.capabilities]
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # Video generation with /v1/videos and sd-server
@@ -135,6 +135,21 @@ releases the model, also while it is queued on the server. Creating another job
 with all slots taken answers 429. Requests about existing jobs need no slot.
 
 ## On the Activity page
+
+Each followed job adds one history row when it finishes, under the path that
+created it. Its duration runs from that request, including any model load, to
+the moment llama-swap saw the job end. It is polled every 2 seconds, and waiting
+for a download is not counted. The job ID is in the row's metadata.
+
+| status | the job |
+| --- | --- |
+| 200 | completed |
+| 500 | failed |
+| 499 | was cancelled or deleted before it finished |
+| 410 | was lost, for example because the model was unloaded |
+
+Requests about the job add no rows, and neither does a create request that the
+server rejects. Rows have no token counts or captures.
 
 A job is listed under In-flight Requests, with its progress, for as long as it
 holds the model. The cancel button deletes a running job on the server, or with

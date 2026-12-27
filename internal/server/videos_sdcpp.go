@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"net/http"
 
 	"github.com/mostlygeek/llama-swap/internal/server/async"
@@ -15,6 +16,7 @@ const sdcppImagesPath = "/sdcpp/v1/img_gen"
 // https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/server/api.md
 var sdcppVideos = &videoAPI{
 	kind:          "job",
+	task:          hint.TaskVideoGeneration,
 	createPath:    "/sdcpp/v1/vid_gen",
 	jobsPath:      "/sdcpp/v1/jobs",
 	cancelMethod:  http.MethodPost,

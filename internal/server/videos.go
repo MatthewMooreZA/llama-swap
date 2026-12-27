@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -29,6 +30,8 @@ import (
 type videoAPI struct {
 	// kind names a job in error messages.
 	kind string
+	// task is what a job is listed as in the activity history.
+	task hint.Task
 	// createPath makes a job. jobsPath + "/" + ID reads its status.
 	createPath string
 	jobsPath   string
@@ -54,19 +57,20 @@ type videoAPI struct {
 const videosPath = "/v1/videos"
 
 // openAIVideos is the OpenAI style API.
-var openAIVideos = newOpenAIJobAPI("video", videosPath)
+var openAIVideos = newOpenAIJobAPI("video", hint.TaskVideoGeneration, videosPath)
 
 // The audio APIs make jobs of the same shape as openAIVideos.
 var (
-	musicJobs       = newOpenAIJobAPI("music", "/v1/audio/music", "/score")
-	soundEffectJobs = newOpenAIJobAPI("sound effect", "/v1/audio/sound-effects")
+	musicJobs       = newOpenAIJobAPI("music", hint.TaskAudio, "/v1/audio/music", "/score")
+	soundEffectJobs = newOpenAIJobAPI("sound effect", hint.TaskAudio, "/v1/audio/sound-effects")
 )
 
 var videoAPIs = []*videoAPI{openAIVideos, sdcppVideos, musicJobs, soundEffectJobs}
 
-func newOpenAIJobAPI(kind, path string, extra ...string) *videoAPI {
+func newOpenAIJobAPI(kind string, task hint.Task, path string, extra ...string) *videoAPI {
 	return &videoAPI{
 		kind:         kind,
+		task:         task,
 		createPath:   path,
 		jobsPath:     path,
 		extra:        extra,
@@ -103,6 +107,15 @@ type videoJob struct {
 	tailcat bool
 	// completed is only used by Poll, which is never called concurrently.
 	completed bool
+	// finished, if set, records how the job ended.
+	finished func(async.Outcome)
+}
+
+// Finished implements async.Finisher.
+func (j *videoJob) Finished(outcome async.Outcome) {
+	if j.finished != nil {
+		j.finished(outcome)
+	}
 }
 
 // ID is the key the job is tracked by. Its path keeps jobs of different APIs
@@ -278,6 +291,7 @@ func (s *Server) trackTask(r *http.Request, backend *videoJob, status async.Stat
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
+	backend.finished = s.jobRecorder(r, backend)
 	task := s.tasks.Track(backend, status, func(status async.Status) {
 		<-listed
 		s.inflight.SetJob(row, inflightJob(backend, status))
@@ -321,7 +335,7 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 		}
 		if !job.lease.Serve(status, r) {
 			if !job.lease.Active() {
-				s.tasks.Remove(key)
+				s.tasks.Lost(key)
 			}
 			api.sendNotFound(w, r, id)
 			return
